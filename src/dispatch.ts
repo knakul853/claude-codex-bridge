@@ -33,7 +33,12 @@ import { notifyClaude } from "./notify";
 import { nativeProcessRunner, type ProcessRunner } from "./process";
 import { readRepositoryStateIfRepo } from "./repository";
 import { redactText, truncateText } from "./safety";
-import { sendToThread } from "./send";
+import {
+  type Delivery,
+  type SteerOptions,
+  sendToThread,
+  steerThread,
+} from "./send";
 import { currentSessionId, listClaudeSessions } from "./sessions";
 import { loadManifest } from "./state";
 import { SqliteThreadStore, type ThreadStore } from "./threads";
@@ -58,6 +63,8 @@ export interface DispatchDeps {
   ) => Promise<string | undefined>;
   threads?: () => ThreadStore;
   codex?: CodexReviewClient;
+  /** Desktop submission used when a Codex send steers; the real app when omitted. */
+  steer?: { process: ProcessRunner; options: SteerOptions };
   sessionsRoot?: string;
 }
 
@@ -221,6 +228,8 @@ export interface SendRequest {
   from?: string;
   kind?: string;
   replyTo?: string;
+  /** How a Codex thread receives it: behind the running turn, or into it. */
+  delivery?: Delivery;
 }
 
 export interface SendOutcome {
@@ -228,6 +237,7 @@ export interface SendOutcome {
   id: string;
   to: string;
   harness: string;
+  delivery?: Delivery;
   reply?: string;
   lane: string;
   audit: { written: boolean; error?: string };
@@ -368,17 +378,33 @@ export async function sendMessage(
 
   if (harness === "codex") {
     const store = (deps.threads ?? (() => SqliteThreadStore.open()))();
-    await sendToThread(
-      store,
-      deps.codex ?? new NativeCodexReviewClient(),
-      { thread: address.session },
-      message,
-    );
+    const delivery = request.delivery ?? "queue";
+    if (delivery === "steer") {
+      const steer = deps.steer ?? {
+        process: nativeProcessRunner,
+        options: { composerMs: 3_000 },
+      };
+      await steerThread(
+        store,
+        steer.process,
+        { thread: address.session },
+        message,
+        steer.options,
+      );
+    } else {
+      await sendToThread(
+        store,
+        deps.codex ?? new NativeCodexReviewClient(),
+        { thread: address.session },
+        message,
+      );
+    }
     return {
       ok: true,
       id,
       to,
       harness,
+      delivery,
       lane,
       audit: await recordSend(lane, audit, deps),
     };
