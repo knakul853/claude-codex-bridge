@@ -545,6 +545,65 @@ describe("sendMessage through the built-ins", () => {
     });
   });
 
+  test("codex:ID with steer delivery submits through the desktop app, not the queue", async () => {
+    const { deps } = await setup();
+    const thread: CodexThread = {
+      id: "01900000-0000-7000-8000-000000000001",
+      label: "t",
+      cwd: "/work",
+      updatedAtMs: 0,
+      rolloutPath: null,
+    };
+    const ran: string[][] = [];
+    const queued: string[] = [];
+    const outcome = await sendMessage(
+      {
+        to: `codex:${thread.id}`,
+        message: "answer now",
+        from: "claude:abc",
+        delivery: "steer",
+      },
+      {
+        ...deps,
+        threads: () => ({ projects: () => [], threads: () => [thread] }),
+        codex: {
+          createTask: async () => {
+            throw new Error("unused");
+          },
+          queue: async (id) => {
+            queued.push(id);
+          },
+        },
+        steer: {
+          process: {
+            run: async (argv: string[]) => {
+              ran.push(argv);
+              return { stdout: "", stderr: "", exitCode: 0 };
+            },
+          },
+          options: {
+            composerMs: 1,
+            sleep: async () => {},
+            app: "/Applications/Codex.app",
+            composer: {
+              followUpQueueMode: "queue",
+              composerEnterBehavior: "enter",
+            },
+          },
+        },
+      },
+    );
+    expect(queued).toEqual([]);
+    expect(ran[0]?.slice(0, 3)).toEqual([
+      "open",
+      "-a",
+      "/Applications/Codex.app",
+    ]);
+    expect(ran[0]?.[3]).toContain(thread.id);
+    expect(ran[1]?.[0]).toBe("osascript");
+    expect(outcome.delivery).toBe("steer");
+  });
+
   test("codex:ID queues into that thread and records only an audit line", async () => {
     const { deps } = await setup();
     const thread: CodexThread = {
@@ -559,6 +618,7 @@ describe("sendMessage through the built-ins", () => {
       {
         to: `codex:${thread.id}`,
         message: "please review",
+        delivery: "queue",
         from: "claude:abc",
       },
       {

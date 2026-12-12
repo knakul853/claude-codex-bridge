@@ -96,6 +96,7 @@ Any harness (built in, or described by a manifest in
       [--cwd PATH] [--run]                   --run lets a harness that starts a
       [--from NAME] [--kind K]               model turn on receipt take the send
       [--reply-to ID]                        --to broadcast writes the shared lane
+      [--steer | --queue]                    codex: same delivery as --thread
 
 Claude workers, owned by a Codex thread:
   start --owner-thread UUID [--cwd PATH]     run a Claude worker on that repo
@@ -439,6 +440,11 @@ async function main(): Promise<void> {
           to: required("--to"),
           message,
           run: flag("--run"),
+          delivery: resolveDelivery({
+            steer: flag("--steer"),
+            queue: flag("--queue"),
+            env: setting(process.env, "DELIVERY"),
+          }),
           ...(cwd ? { cwd } : {}),
           ...(from ? { from } : {}),
           ...(kind ? { kind } : {}),
