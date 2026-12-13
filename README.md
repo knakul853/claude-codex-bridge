@@ -343,6 +343,11 @@ left for the next agent to rediscover.
   exists only as `turn/steer` on the app-server that owns the turn, and the desktop
   calls it only when its composer is submitted mid-turn. That is why `--steer`
   submits through the composer.
+- **A goal-mode turn can outlive every queued message.** A thread in goal mode keeps
+  one turn running for hours, so a queued message sits in the app until a person
+  presses Steer. Reach a busy thread with the default steer; `send --queue` warns.
+- **The composer rewrites URLs.** A pasted URL is stored as `[url](url)`, so steer
+  confirmation compares text with markdown links unwrapped.
 - **Mid-turn submit follows a setting.** The desktop's `followUpQueueMode` decides
   whether a submit during a turn steers or queues, and plain return obeys it. Only
   the invert shortcut does the opposite, and which shortcut depends on
