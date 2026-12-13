@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseInbox } from "../src/inbox";
-import { notifyClaude } from "../src/notify";
+import { MESSAGE_LIMIT_BYTES, notifyClaude } from "../src/notify";
 
 const paths: string[] = [];
 const sessionA = "11111111-1111-4111-8111-111111111111";
@@ -62,6 +62,37 @@ describe("notifyClaude", () => {
     expect((await laneMessages(result.lane as string))[0]?.message).toBe(
       "no particular session",
     );
+  });
+
+  test("keeps a 50,000-character report whole on the lane", async () => {
+    const home = await temporary("bridge-notify-home-");
+    const report = `${"Live: report body é ✓ ".repeat(2_500)}end of report`;
+    const result = await notifyClaude({
+      to: sessionA,
+      from: "claude:worker",
+      kind: "ack",
+      message: report,
+      home,
+      sessionsRoot: await registry([]),
+    });
+    const stored = await laneMessages(result.lane as string);
+    expect(stored[0]?.message).toBe(report);
+  });
+
+  test("refuses a message over the size limit and writes nothing", async () => {
+    const home = await temporary("bridge-notify-home-");
+    await expect(
+      notifyClaude({
+        to: sessionA,
+        from: "claude:worker",
+        message: "x".repeat(MESSAGE_LIMIT_BYTES + 1),
+        home,
+        sessionsRoot: await registry([]),
+      }),
+    ).rejects.toThrow("over the 1048576-byte limit");
+    await expect(
+      readFile(join(home, "inbox", `${sessionA}.jsonl`), "utf8"),
+    ).rejects.toThrow();
   });
 
   test("addresses a session that is not running so the message still waits", async () => {
