@@ -1000,7 +1000,7 @@ describe("steerThread", () => {
     expect(result.delivery).toBe("steer");
   });
 
-  test("fails as unsent, not steered, when no press reaches the rollout", async () => {
+  test("fails as not confirmed, not steered, when no press reaches the rollout", async () => {
     const path = await rolloutWith([]);
     const process = desktop({ rollout: path });
     await expect(
@@ -1011,7 +1011,7 @@ describe("steerThread", () => {
         "look now",
         submit(),
       ),
-    ).rejects.toThrow(/in the composer of thread t1, unsent/);
+    ).rejects.toThrow(/steer not confirmed for thread t1/);
     expect(process.presses()).toBe(2);
   });
 
@@ -1026,7 +1026,7 @@ describe("steerThread", () => {
         "look now",
         submit(),
       ),
-    ).rejects.toThrow(/unsent/);
+    ).rejects.toThrow(/not confirmed/);
   });
 
   test("confirms a labeled message by its text in the rollout", async () => {

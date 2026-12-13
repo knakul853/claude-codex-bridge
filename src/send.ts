@@ -524,7 +524,7 @@ export async function steerThread(
     } while (now() < deadline);
   }
   throw new Error(
-    `the message is in the composer of thread ${thread.id}, unsent: no user message with its text reached the thread's rollout within ${confirmMs / 1_000}s of each of ${SUBMIT_PRESSES} submits. Check the Codex app before resending; a turn step running longer than that also delays it.`,
+    `steer not confirmed for thread ${thread.id}: no user message with its text reached the thread's rollout within ${confirmMs / 1_000}s of each of ${SUBMIT_PRESSES} submits. It is either still in the composer or held inside a turn step running longer than that; check the Codex app before resending.`,
   );
 }
 
