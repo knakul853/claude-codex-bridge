@@ -546,15 +546,18 @@ describe("sendMessage through the built-ins", () => {
   });
 
   test("codex:ID with steer delivery submits through the desktop app, not the queue", async () => {
-    const { deps } = await setup();
+    const { fake, deps } = await setup();
+    const rolloutPath = join(fake.root, "rollout.jsonl");
+    await writeFile(rolloutPath, "");
     const thread: CodexThread = {
       id: "01900000-0000-7000-8000-000000000001",
       label: "t",
       cwd: "/work",
       updatedAtMs: 0,
-      rolloutPath: null,
+      rolloutPath,
     };
     const ran: string[][] = [];
+    let prefilled = "";
     const queued: string[] = [];
     const outcome = await sendMessage(
       {
@@ -578,11 +581,27 @@ describe("sendMessage through the built-ins", () => {
           process: {
             run: async (argv: string[]) => {
               ran.push(argv);
+              if (argv[0] === "open") {
+                prefilled =
+                  new URL(argv[3] ?? "").searchParams.get("prompt") ?? "";
+              }
+              if (argv[0] === "osascript") {
+                const line = JSON.stringify({
+                  type: "response_item",
+                  payload: {
+                    type: "message",
+                    role: "user",
+                    content: [{ type: "input_text", text: prefilled }],
+                  },
+                });
+                await writeFile(rolloutPath, `${line}\n`, { flag: "a" });
+              }
               return { stdout: "", stderr: "", exitCode: 0 };
             },
           },
           options: {
             composerMs: 1,
+            pollMs: 1,
             sleep: async () => {},
             app: "/Applications/Codex.app",
             composer: {

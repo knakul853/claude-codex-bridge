@@ -6,6 +6,7 @@ import type { CodexReviewClient, CreatedCodexTask } from "../src/codex";
 import { BridgeError } from "../src/errors";
 import {
   appProcessName,
+  autoSendAndResolve,
   autoSendScript,
   desktopThreadUrl,
   existingThreadUrl,
@@ -26,12 +27,28 @@ import type {
   CodexThread,
   ThreadStore,
 } from "../src/threads";
-import { readAssistantMessages, resolveProject } from "../src/threads";
+import {
+  readAssistantMessages,
+  resolveProject,
+  rolloutSize,
+  scanUserMessages,
+} from "../src/threads";
 
 function assistantLine(text: string): string {
   return JSON.stringify({
     type: "response_item",
     payload: { type: "message", role: "assistant", content: [{ text }] },
+  });
+}
+
+function userLine(text: string): string {
+  return JSON.stringify({
+    type: "response_item",
+    payload: {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text }],
+    },
   });
 }
 
@@ -99,6 +116,20 @@ describe("readAssistantMessages", () => {
       "first",
       "second",
     ]);
+  });
+});
+
+describe("scanUserMessages", () => {
+  test("returns only user messages appended after the offset", async () => {
+    const path = await rolloutWith(["earlier reply"]);
+    await writeFile(path, `${userLine("before")}\n`, { flag: "a" });
+    const offset = rolloutSize(path);
+    await writeFile(
+      path,
+      `${assistantLine("reply")}\n${userLine("steered")}\n${userLine("partial")}`,
+      { flag: "a" },
+    );
+    expect(await scanUserMessages(path, offset)).toEqual(["steered"]);
   });
 });
 
@@ -417,14 +448,26 @@ describe("sender label on codex deliveries", () => {
   });
 
   test("steer labels the composer prompt", async () => {
-    const process = runner();
+    const path = await rolloutWith([]);
+    const ran: string[][] = [];
+    const process = {
+      ran,
+      run: async (argv: string[]) => {
+        ran.push(argv);
+        if (argv[0] === "osascript") {
+          await writeFile(path, `${userLine(`${label}go`)}\n`, { flag: "a" });
+        }
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+    };
     await steerThread(
-      store([thread({ id: "t1" })]),
+      store([thread({ id: "t1", rolloutPath: path })]),
       process,
       { thread: "t1" },
       "go",
       {
         composerMs: 1,
+        pollMs: 1,
         sleep: async () => {},
         app: "/Applications/Codex.app",
         composer: {
@@ -543,6 +586,69 @@ describe("auto send", () => {
     expect(result.threadId).toBe("brand-new");
     expect(result.awaitingSend).toBe(false);
     expect(result.actualCwd).toBe("/repo/b");
+  });
+
+  test("presses return once more when no thread appeared after the first", async () => {
+    let clock = 0;
+    let presses = 0;
+    const existing = thread({ id: "old" });
+    const dynamicStore: ThreadStore = {
+      projects: () => store([]).projects(),
+      threads: () =>
+        presses >= 2
+          ? [existing, thread({ id: "brand-new", cwd: "/repo/b" })]
+          : [existing],
+    };
+    const process = {
+      ran: [] as string[][],
+      run: async (argv: string[]) => {
+        process.ran.push(argv);
+        if (argv[0] === "osascript") presses += 1;
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+    };
+    const result = await autoSendAndResolve(
+      dynamicStore,
+      process,
+      new Set(["old"]),
+      {
+        composerMs: 1,
+        timeoutMs: 10,
+        pollMs: 1,
+        sleep: async () => {},
+        now: () => (clock += 4),
+      },
+      "Codex",
+    );
+    expect(presses).toBe(2);
+    expect(result?.id).toBe("brand-new");
+  });
+
+  test("never repeats a keystroke it could not address to the app", async () => {
+    let clock = 0;
+    const process = {
+      ran: [] as string[][],
+      run: async (argv: string[]) => {
+        process.ran.push(argv);
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+    };
+    const result = await autoSendAndResolve(
+      store([thread({ id: "old" })]),
+      process,
+      new Set(["old"]),
+      {
+        composerMs: 1,
+        timeoutMs: 10,
+        pollMs: 1,
+        sleep: async () => {},
+        now: () => (clock += 4),
+      },
+    );
+    expect(process.ran.filter((argv) => argv[0] === "osascript")).toHaveLength(
+      1,
+    );
+    expect(result).toBeUndefined();
   });
 
   test("reports awaitingSend when no thread appears", async () => {
@@ -791,33 +897,62 @@ describe("steerThread", () => {
     followUpQueueMode: "steer",
     composerEnterBehavior: "enter",
   } as const;
-  const desktop = (failKeystroke?: string) => {
+  const desktop = (
+    options: {
+      rollout?: string;
+      submitsOnPress?: number;
+      failKeystroke?: string;
+    } = {},
+  ) => {
     const ran: string[][] = [];
+    let prefilled = "";
+    let presses = 0;
     return {
       ran,
+      presses: () => presses,
       run: async (argv: string[]) => {
         ran.push(argv);
-        if (failKeystroke && argv[0] === "osascript") {
-          throw new Error(failKeystroke);
+        if (argv[0] === "open") {
+          prefilled =
+            new URL(argv[argv.length - 1] ?? "").searchParams.get("prompt") ??
+            "";
+        }
+        if (argv[0] === "osascript") {
+          if (options.failKeystroke) throw new Error(options.failKeystroke);
+          presses += 1;
+          if (options.rollout && presses === options.submitsOnPress) {
+            await writeFile(options.rollout, `${userLine(prefilled)}\n`, {
+              flag: "a",
+            });
+          }
         }
         return { stdout: "", stderr: "", exitCode: 0 };
       },
     };
   };
+  const submit = (over: Record<string, unknown> = {}) => {
+    let clock = 0;
+    return {
+      composerMs: 1,
+      confirmMs: 3_000,
+      pollMs: 1_000,
+      sleep: async () => {},
+      now: () => (clock += 1_000),
+      app: "/Applications/Codex.app",
+      composer: steering,
+      ...over,
+    };
+  };
 
   test("submits through the desktop app instead of the queue", async () => {
-    const process = desktop();
+    const path = await rolloutWith(["earlier reply"]);
+    const process = desktop({ rollout: path, submitsOnPress: 1 });
     const result = await steerThread(
-      store([thread({ id: "t1" })]),
+      store([thread({ id: "t1", rolloutPath: path })]),
       process,
       { thread: "t1" },
       "look now",
-      {
-        composerMs: 1,
-        sleep: async () => {},
-        app: "/Applications/Codex.app",
-        composer: steering,
-      },
+      submit(),
     );
     expect(process.ran[0]).toEqual([
       "open",
@@ -837,22 +972,105 @@ describe("steerThread", () => {
     });
   });
 
-  test("presses the invert shortcut when follow-ups queue", async () => {
-    const process = desktop();
-    await steerThread(
-      store([thread({ id: "t1" })]),
+  test("presses submit only once when the first press is confirmed", async () => {
+    const path = await rolloutWith([]);
+    const process = desktop({ rollout: path, submitsOnPress: 1 });
+    const result = await steerThread(
+      store([thread({ id: "t1", rolloutPath: path })]),
       process,
       { thread: "t1" },
       "look now",
-      {
-        composerMs: 1,
-        sleep: async () => {},
-        app: "/Applications/Codex.app",
+      submit(),
+    );
+    expect(process.presses()).toBe(1);
+    expect(result.delivery).toBe("steer");
+  });
+
+  test("presses submit again when the first press left the message unsent", async () => {
+    const path = await rolloutWith([]);
+    const process = desktop({ rollout: path, submitsOnPress: 2 });
+    const result = await steerThread(
+      store([thread({ id: "t1", rolloutPath: path })]),
+      process,
+      { thread: "t1" },
+      "look now",
+      submit(),
+    );
+    expect(process.presses()).toBe(2);
+    expect(result.delivery).toBe("steer");
+  });
+
+  test("fails as unsent, not steered, when no press reaches the rollout", async () => {
+    const path = await rolloutWith([]);
+    const process = desktop({ rollout: path });
+    await expect(
+      steerThread(
+        store([thread({ id: "t1", rolloutPath: path })]),
+        process,
+        { thread: "t1" },
+        "look now",
+        submit(),
+      ),
+    ).rejects.toThrow(/in the composer of thread t1, unsent/);
+    expect(process.presses()).toBe(2);
+  });
+
+  test("an earlier user message with the same text does not confirm the steer", async () => {
+    const path = await rolloutWith([]);
+    await writeFile(path, `${userLine("look now")}\n`, { flag: "a" });
+    await expect(
+      steerThread(
+        store([thread({ id: "t1", rolloutPath: path })]),
+        desktop({ rollout: path }),
+        { thread: "t1" },
+        "look now",
+        submit(),
+      ),
+    ).rejects.toThrow(/unsent/);
+  });
+
+  test("confirms a labeled message by its text in the rollout", async () => {
+    const path = await rolloutWith([]);
+    const result = await steerThread(
+      store([thread({ id: "t1", rolloutPath: path })]),
+      desktop({ rollout: path, submitsOnPress: 1 }),
+      { thread: "t1" },
+      `look now\n\n${"detail ".repeat(200)}`,
+      submit(),
+      undefined,
+      "claude:abc",
+    );
+    expect(result.delivery).toBe("steer");
+  });
+
+  test("refuses to type when the thread has no rollout to confirm against", async () => {
+    const process = desktop();
+    await expect(
+      steerThread(
+        store([thread({ id: "t1" })]),
+        process,
+        { thread: "t1" },
+        "look now",
+        submit(),
+      ),
+    ).rejects.toThrow(/no rollout file/);
+    expect(process.ran).toEqual([]);
+  });
+
+  test("presses the invert shortcut when follow-ups queue", async () => {
+    const path = await rolloutWith([]);
+    const process = desktop({ rollout: path, submitsOnPress: 1 });
+    await steerThread(
+      store([thread({ id: "t1", rolloutPath: path })]),
+      process,
+      { thread: "t1" },
+      "look now",
+      submit({
         composer: {
           followUpQueueMode: "queue",
           composerEnterBehavior: "enter",
         },
-      },
+      }),
     );
     expect(process.ran[1]?.[2]).toContain(
       'tell process "Codex" to keystroke return using command down',
@@ -860,18 +1078,14 @@ describe("steerThread", () => {
   });
 
   test("says the message is still in the composer when focus moved", async () => {
+    const path = await rolloutWith([]);
     await expect(
       steerThread(
-        store([thread({ id: "t1" })]),
-        desktop("focus moved to Slack; nothing was typed"),
+        store([thread({ id: "t1", rolloutPath: path })]),
+        desktop({ failKeystroke: "focus moved to Slack; nothing was typed" }),
         { thread: "t1" },
         "look now",
-        {
-          composerMs: 1,
-          sleep: async () => {},
-          app: "/Applications/Codex.app",
-          composer: steering,
-        },
+        submit(),
       ),
     ).rejects.toThrow(/left in the composer/);
   });
@@ -883,7 +1097,7 @@ describe("steerThread", () => {
         desktop(),
         { thread: "t1" },
         "look now",
-        { composerMs: 1, sleep: async () => {}, app: null },
+        submit({ app: null }),
       ),
     ).rejects.toThrow(/desktop app/);
   });
@@ -892,15 +1106,10 @@ describe("steerThread", () => {
     const path = await rolloutWith(["earlier reply"]);
     const result = await steerThread(
       store([thread({ id: "t1", rolloutPath: path })]),
-      desktop(),
+      desktop({ rollout: path, submitsOnPress: 1 }),
       { thread: "t1" },
       "look now",
-      {
-        composerMs: 1,
-        sleep: async () => {},
-        app: "/Applications/Codex.app",
-        composer: steering,
-      },
+      submit(),
       {
         timeoutMs: 1_000,
         pollMs: 1,

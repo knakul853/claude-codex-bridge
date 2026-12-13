@@ -11,6 +11,8 @@ import {
   type MessageScan,
   readAssistantMessages,
   resolveProject,
+  rolloutSize,
+  scanUserMessages,
   type ThreadStore,
 } from "./threads";
 
@@ -300,6 +302,11 @@ export function steerKeystroke(settings: ComposerSettings): string {
     : "keystroke return using {command down, shift down}";
 }
 
+const SUBMIT_PRESSES = 2;
+const STEER_CONFIRM_MS = 45_000;
+const STEER_POLL_MS = 1_000;
+const MATCH_CHARS = 300;
+
 // No query parameter submits the composer, so return has to be pressed, and the
 // thread does not exist until it is — hence discovering the id by watching.
 export async function autoSendAndResolve(
@@ -314,20 +321,23 @@ export async function autoSendAndResolve(
     ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const now = options.now ?? (() => Date.now());
   await sleep(options.composerMs);
-  await process.run([
-    "osascript",
-    "-e",
-    appName
-      ? autoSendScript(appName)
-      : 'tell application "System Events" to keystroke return',
-  ]);
-  const deadline = now() + options.timeoutMs;
-  while (now() < deadline) {
-    await sleep(options.pollMs);
-    const fresh = store
-      .threads({ limit: 400 })
-      .find((thread) => !before.has(thread.id));
-    if (fresh) return fresh;
+  const presses = appName ? SUBMIT_PRESSES : 1;
+  for (let press = 0; press < presses; press += 1) {
+    await process.run([
+      "osascript",
+      "-e",
+      appName
+        ? autoSendScript(appName)
+        : 'tell application "System Events" to keystroke return',
+    ]);
+    const deadline = now() + options.timeoutMs;
+    while (now() < deadline) {
+      await sleep(options.pollMs);
+      const fresh = store
+        .threads({ limit: 400 })
+        .find((thread) => !before.has(thread.id));
+      if (fresh) return fresh;
+    }
   }
   return undefined;
 }
@@ -439,7 +449,10 @@ export async function sendToThread(
 
 export interface SteerOptions {
   composerMs: number;
+  confirmMs?: number;
+  pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
   /** Bundle to open; `null` means none is installed. Discovered when omitted. */
   app?: string | null;
   /** Read from the Codex config when omitted. */
@@ -473,26 +486,60 @@ export async function steerThread(
       "steering needs the Codex desktop app, which owns the running turn; set CODEX_DESKTOP_APP or use --queue",
     );
   }
+  const rolloutPath = thread.rolloutPath;
+  if (!rolloutPath || !existsSync(rolloutPath)) {
+    throw new Error(
+      `thread ${thread.id} has no rollout file to confirm a steer against; use --queue`,
+    );
+  }
   const before = await assistantCount(thread);
+  const offset = rolloutSize(rolloutPath);
   await process.run(openUrlArgv(existingThreadUrl(thread.id, message), app));
   const sleep =
     submit.sleep ??
     ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const now = submit.now ?? (() => Date.now());
+  const confirmMs = submit.confirmMs ?? STEER_CONFIRM_MS;
   await sleep(submit.composerMs);
-  try {
-    const keystroke = steerKeystroke(submit.composer ?? readComposerSettings());
-    await process.run([
-      "osascript",
-      "-e",
-      autoSendScript(appProcessName(app), keystroke),
-    ]);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `the message was left in the composer of thread ${thread.id}, not sent: ${detail}`,
-    );
+  const keystroke = steerKeystroke(submit.composer ?? readComposerSettings());
+  for (let press = 0; press < SUBMIT_PRESSES; press += 1) {
+    try {
+      await process.run([
+        "osascript",
+        "-e",
+        autoSendScript(appProcessName(app), keystroke),
+      ]);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `the message was left in the composer of thread ${thread.id}, not sent: ${detail}`,
+      );
+    }
+    const deadline = now() + confirmMs;
+    do {
+      await sleep(submit.pollMs ?? STEER_POLL_MS);
+      if (await submittedSince(rolloutPath, offset, message)) {
+        return awaitReply(thread, "steer", before, wait);
+      }
+    } while (now() < deadline);
   }
-  return awaitReply(thread, "steer", before, wait);
+  throw new Error(
+    `the message is in the composer of thread ${thread.id}, unsent: no user message with its text reached the thread's rollout within ${confirmMs / 1_000}s of each of ${SUBMIT_PRESSES} submits. Check the Codex app before resending; a turn step running longer than that also delays it.`,
+  );
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+async function submittedSince(
+  rolloutPath: string,
+  offset: number,
+  message: string,
+): Promise<boolean> {
+  const needle = collapseWhitespace(message).slice(0, MATCH_CHARS);
+  const texts = await scanUserMessages(rolloutPath, offset);
+  return texts.some((text) => collapseWhitespace(text).includes(needle));
 }
 
 async function assistantCount(thread: CodexThread): Promise<number> {

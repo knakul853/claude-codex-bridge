@@ -195,29 +195,48 @@ export interface MessageScan {
 // tail makes the message count useless for change detection: as the file grows old
 // turns leave the window as new ones enter, so the count can sit still while Codex
 // is answering. Callers watching for a reply must resume from a byte offset.
-export async function scanAssistantMessages(
+async function readAppended(
   rolloutPath: string,
   fromOffset: number,
-): Promise<MessageScan> {
+): Promise<{ complete: string; endOffset: number }> {
   const handle = await open(rolloutPath, "r");
   try {
     const size = statSync(rolloutPath).size;
     // A truncated or replaced file means the offset no longer refers to our data.
     const start = fromOffset > size ? 0 : fromOffset;
-    if (start === size) return { messages: [], endOffset: size };
+    if (start === size) return { complete: "", endOffset: size };
     const buffer = Buffer.alloc(size - start);
     await handle.read(buffer, 0, buffer.length, start);
     const text = buffer.toString("utf8");
     // A trailing partial line is re-read next time rather than parsed now.
     const lastBreak = text.lastIndexOf("\n");
-    const complete = lastBreak === -1 ? "" : text.slice(0, lastBreak);
     return {
-      messages: parseAssistantMessages(complete),
+      complete: lastBreak === -1 ? "" : text.slice(0, lastBreak),
       endOffset: lastBreak === -1 ? start : start + lastBreak + 1,
     };
   } finally {
     await handle.close();
   }
+}
+
+export async function scanAssistantMessages(
+  rolloutPath: string,
+  fromOffset: number,
+): Promise<MessageScan> {
+  const { complete, endOffset } = await readAppended(rolloutPath, fromOffset);
+  return { messages: parseAssistantMessages(complete), endOffset };
+}
+
+/** Texts of the user messages appended to the rollout after the byte offset. */
+export async function scanUserMessages(
+  rolloutPath: string,
+  fromOffset: number,
+): Promise<string[]> {
+  const { complete } = await readAppended(rolloutPath, fromOffset);
+  return complete.split("\n").flatMap((line) => {
+    const message = parseConversationMessage(line);
+    return message?.role === "user" ? [message.text] : [];
+  });
 }
 
 interface ConversationMessage {
