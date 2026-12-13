@@ -528,8 +528,12 @@ export async function steerThread(
   );
 }
 
-function collapseWhitespace(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+// The composer stores each pasted URL as a markdown link, `[url](url)`.
+function comparableText(text: string): string {
+  return text
+    .replace(/\[([^\]\n]*)\]\(([^)\s]*)\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 async function submittedSince(
@@ -537,9 +541,9 @@ async function submittedSince(
   offset: number,
   message: string,
 ): Promise<boolean> {
-  const needle = collapseWhitespace(message).slice(0, MATCH_CHARS);
+  const needle = comparableText(message).slice(0, MATCH_CHARS);
   const texts = await scanUserMessages(rolloutPath, offset);
-  return texts.some((text) => collapseWhitespace(text).includes(needle));
+  return texts.some((text) => comparableText(text).includes(needle));
 }
 
 async function assistantCount(thread: CodexThread): Promise<number> {

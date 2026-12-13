@@ -496,6 +496,11 @@ async function main(): Promise<void> {
       queue: flag("--queue"),
       env: setting(process.env, "DELIVERY"),
     });
+    if (delivery === "queue") {
+      process.stderr.write(
+        "queued: Codex delivers this only when the thread's running turn ends; a goal-mode turn can run for hours, so the message waits for a person to press Steer. Use the default steer to reach a busy thread now.\n",
+      );
+    }
     emit(
       delivery === "steer"
         ? await steerThread(

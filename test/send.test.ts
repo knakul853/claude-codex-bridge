@@ -902,6 +902,7 @@ describe("steerThread", () => {
       rollout?: string;
       submitsOnPress?: number;
       failKeystroke?: string;
+      composerRewrite?: (text: string) => string;
     } = {},
   ) => {
     const ran: string[][] = [];
@@ -921,7 +922,8 @@ describe("steerThread", () => {
           if (options.failKeystroke) throw new Error(options.failKeystroke);
           presses += 1;
           if (options.rollout && presses === options.submitsOnPress) {
-            await writeFile(options.rollout, `${userLine(prefilled)}\n`, {
+            const landed = options.composerRewrite?.(prefilled) ?? prefilled;
+            await writeFile(options.rollout, `${userLine(landed)}\n`, {
               flag: "a",
             });
           }
@@ -1013,6 +1015,26 @@ describe("steerThread", () => {
       ),
     ).rejects.toThrow(/steer not confirmed for thread t1/);
     expect(process.presses()).toBe(2);
+  });
+
+  test("confirms a steer whose URLs the composer rewrote as markdown links", async () => {
+    const path = await rolloutWith([]);
+    const linkify = (text: string) =>
+      text.replace(/https:\/\/\S+/g, (url) => `[${url}](${url})`);
+    const process = desktop({
+      rollout: path,
+      submitsOnPress: 1,
+      composerRewrite: linkify,
+    });
+    const result = await steerThread(
+      store([thread({ id: "t1", rolloutPath: path })]),
+      process,
+      { thread: "t1" },
+      "Saw https://github.com/o/r/pull/576 merged (85dce81). Review CLEAN.",
+      submit(),
+    );
+    expect(result.delivery).toBe("steer");
+    expect(process.presses()).toBe(1);
   });
 
   test("an earlier user message with the same text does not confirm the steer", async () => {
