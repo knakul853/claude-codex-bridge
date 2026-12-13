@@ -4,14 +4,14 @@ import {
   inboxLanePath,
   type MessageKind,
 } from "./inbox";
-import { redactText, truncateText } from "./safety";
+import { redactText } from "./safety";
 import {
   type ClaudeSession,
   findClaudeSessions,
   pushToSession,
 } from "./sessions";
 
-const MESSAGE_LIMIT_BYTES = 8_000;
+export const MESSAGE_LIMIT_BYTES = 1024 * 1024;
 
 export interface NotifyInput {
   /** Claude session id to address. Omitted messages go to the broadcast lane. */
@@ -85,8 +85,13 @@ async function resolveTarget(
  * still finds the message waiting.
  */
 export async function notifyClaude(input: NotifyInput): Promise<NotifyResult> {
-  const message = truncateText(redactText(input.message), MESSAGE_LIMIT_BYTES);
+  const message = redactText(input.message);
   if (!message.trim()) throw new Error("a notification needs a message");
+  const bytes = new TextEncoder().encode(message).byteLength;
+  if (bytes > MESSAGE_LIMIT_BYTES)
+    throw new Error(
+      `a notification is ${bytes} bytes, over the ${MESSAGE_LIMIT_BYTES}-byte limit; nothing was sent`,
+    );
   const target = await resolveTarget(input);
   const addressee = target?.sessionId ?? input.to;
   const lane = inboxLanePath(addressee, input.home);
