@@ -1,6 +1,6 @@
 {
   "name": "agentplus",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "agent+: route work between coding-agent harnesses (Claude Code, Codex, and any CLI described by a manifest).",
   "keywords": [
     "claude-code",
