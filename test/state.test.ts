@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { chmod, lstat, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  beginTurn,
   claimDelivery,
+  currentTurn,
   forgetState,
   loadDelivery,
   loadManifest,
@@ -48,9 +50,14 @@ test("manifest and delivery state are private, atomic, and deduplicated", async 
   expect(await claimDelivery(common, eventId, sessionId)).toBe(false);
   await settleDelivery(common, eventId, sessionId, "delivered");
   expect((await loadDelivery(common, eventId))?.status).toBe("delivered");
+  expect(await currentTurn(common, sessionId)).toBeUndefined();
+  const first = await beginTurn(common, sessionId);
+  expect(await currentTurn(common, sessionId)).toBe(first);
+  expect(await beginTurn(common, sessionId)).not.toBe(first);
   await forgetState(common, sessionId);
   expect(await loadManifest(common, sessionId)).toBeUndefined();
   expect(await loadDelivery(common, eventId)).toBeUndefined();
+  expect(await currentTurn(common, sessionId)).toBeUndefined();
 });
 
 test("refuses a symlinked bridge state root", async () => {

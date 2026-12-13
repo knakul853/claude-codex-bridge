@@ -20,6 +20,7 @@ function dependencies(overrides: Partial<HookDependencies> = {}): {
 } {
   const queued: string[] = [];
   const claimed = new Set<string>();
+  const turns = { started: 0, current: undefined as string | undefined };
   return {
     queued,
     deps: {
@@ -33,6 +34,12 @@ function dependencies(overrides: Partial<HookDependencies> = {}): {
       }),
       loadManifest: async () => manifest,
       currentSession: async () => sessionId,
+      beginTurn: async () => {
+        turns.started += 1;
+        turns.current = `turn-${turns.started}`;
+        return turns.current;
+      },
+      currentTurn: async () => turns.current,
       claimDelivery: async (_common, eventId) => {
         if (claimed.has(eventId)) return false;
         claimed.add(eventId);
@@ -97,7 +104,9 @@ test("delivers one structured handover with independently read Git state", async
       'Work completed.\n\n<agent_handover>{"disposition":"ready_for_review","summary":"Fixed it; API_KEY=<fake>"}</agent_handover>\n',
   };
   expect(await handleHook(input, deps)).toEqual({ kind: "allow" });
-  expect(await handleHook(input, deps)).toEqual({ kind: "allow" });
+  expect(await handleHook({ ...input, stop_hook_active: true }, deps)).toEqual({
+    kind: "allow",
+  });
   expect(queued).toHaveLength(1);
   expect(queued[0]).toContain('branch: "codex/fix"');
   expect(queued[0]).toContain("src/fix.ts");
@@ -160,11 +169,12 @@ test("marks delivery unknown and does not retry when queueing fails", async () =
 const handover =
   '<agent_handover>{"disposition":"ready_for_review","summary":"Fixed the lifecycle bug."}</agent_handover>';
 
-function stop(message: string) {
+function stop(message: string, continuing = false) {
   return {
     session_id: sessionId,
     cwd: "/repo/worktree",
     hook_event_name: "Stop",
+    ...(continuing ? { stop_hook_active: true } : {}),
     last_assistant_message: message,
   };
 }
@@ -175,11 +185,14 @@ function stop(message: string) {
 test("queues once when only the prose around the handover is rewritten", async () => {
   const { deps, queued } = dependencies();
   await handleHook(stop(`Committed as 736ed40.\n\n${handover}`), deps);
-  await handleHook(stop(`Fixed and committed locally.\n\n${handover}`), deps);
+  await handleHook(
+    stop(`Fixed and committed locally.\n\n${handover}`, true),
+    deps,
+  );
   expect(queued).toHaveLength(1);
 });
 
-test("queues again when the handover or the Git head changes", async () => {
+test("queues one handover per session turn despite a rewritten summary or Git state", async () => {
   let head = "a".repeat(40);
   const { deps, queued } = dependencies({
     gitState: async () => ({
@@ -195,12 +208,40 @@ test("queues again when the handover or the Git head changes", async () => {
   await handleHook(
     stop(
       'Done.\n\n<agent_handover>{"disposition":"blocked","summary":"Needs the owner."}</agent_handover>',
+      true,
     ),
     deps,
   );
   head = "b".repeat(40);
+  await handleHook(stop(`Done.\n\n${handover}`, true), deps);
+  expect(queued).toHaveLength(1);
+
   await handleHook(stop(`Done.\n\n${handover}`), deps);
-  expect(queued).toHaveLength(3);
+  expect(queued).toHaveLength(2);
+});
+
+test("hands over a new turn that no continue started", async () => {
+  const { deps, queued } = dependencies();
+  await handleHook(stop(handover), deps);
+  await handleHook(
+    stop(
+      '<agent_handover>{"disposition":"ready_for_review","summary":"Answered the owner."}</agent_handover>',
+    ),
+    deps,
+  );
+  expect(queued).toHaveLength(2);
+  expect(queued[1]).toContain("Answered the owner.");
+});
+
+test("delivers a valid handover after an earlier failure in the same turn", async () => {
+  const { deps, queued } = dependencies();
+  expect((await handleHook(stop("invalid"), deps)).kind).toBe("block");
+  await handleHook(stop("invalid", true), deps);
+  await handleHook(stop(handover, true), deps);
+  await handleHook(stop(handover, true), deps);
+  expect(queued).toHaveLength(2);
+  expect(queued[0]).toContain("protocol_failure");
+  expect(queued[1]).toContain("ready_for_review");
 });
 
 test("allows silently when the cwd is not inside a git repository", async () => {

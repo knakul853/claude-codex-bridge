@@ -8,6 +8,8 @@ import {
   parseDeliveryRecord,
   parseManifest,
   parseSessionId,
+  parseTurnRecord,
+  type TurnRecord,
 } from "./contracts";
 import {
   absent,
@@ -37,6 +39,79 @@ function deliveryPath(gitCommonDir: string, eventId: string): string {
   if (!/^[0-9a-f]{64}$/.test(eventId))
     throw new Error("event id must be a SHA-256 hex value");
   return join(stateRoot(gitCommonDir), "deliveries", `${eventId}.json`);
+}
+
+function turnPath(gitCommonDir: string, sessionId: string): string {
+  return join(
+    stateRoot(gitCommonDir),
+    "turns",
+    `${parseSessionId(sessionId)}.json`,
+  );
+}
+
+export async function beginTurn(
+  gitCommonDir: string,
+  sessionId: string,
+): Promise<string> {
+  const record: TurnRecord = {
+    schemaVersion: 1,
+    sessionId: parseSessionId(sessionId),
+    turnId: crypto.randomUUID(),
+  };
+  await ensurePrivateDirectory(stateRoot(gitCommonDir));
+  await atomicWrite(turnPath(gitCommonDir, sessionId), record);
+  return record.turnId;
+}
+
+export async function currentTurn(
+  gitCommonDir: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  try {
+    await ensurePrivateDirectory(stateRoot(gitCommonDir));
+    const record = parseTurnRecord(
+      JSON.parse(await safeRead(turnPath(gitCommonDir, sessionId))),
+    );
+    if (record.sessionId !== parseSessionId(sessionId)) {
+      throw new Error(
+        "turn record identity does not match its storage location",
+      );
+    }
+    return record.turnId;
+  } catch (error) {
+    if (absent(error)) return undefined;
+    throw error;
+  }
+}
+
+export type DeliveryOutcome =
+  | "handover"
+  | "protocol_failure"
+  | "runtime_failure";
+
+export function deliveryIdentity(
+  sessionId: string,
+  turnId: string,
+  outcome: DeliveryOutcome,
+): string {
+  const hash = new Bun.CryptoHasher("sha256");
+  for (const part of [parseSessionId(sessionId), turnId, outcome]) {
+    hash.update(part);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+export async function hasDeliveryInTurn(
+  manifest: BridgeManifest,
+): Promise<boolean> {
+  const delivered = (await deliveredSessions(manifest.gitCommonDir)).get(
+    manifest.sessionId,
+  );
+  return (
+    delivered !== undefined &&
+    delivered >= (manifest.resumedAt ?? manifest.createdAt)
+  );
 }
 
 export async function writeManifest(value: BridgeManifest): Promise<string> {
@@ -153,6 +228,7 @@ export async function forgetState(
   const id = parseSessionId(sessionId);
   await ensurePrivateDirectory(stateRoot(gitCommonDir));
   await rm(manifestPath(gitCommonDir, id), { force: true });
+  await rm(turnPath(gitCommonDir, id), { force: true });
   const deliveries = join(stateRoot(gitCommonDir), "deliveries");
   const glob = new Bun.Glob("*.json");
   try {
