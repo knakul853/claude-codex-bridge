@@ -7,7 +7,9 @@ import { handleHook } from "../src/hook";
 import { linkPeer, listPeers } from "../src/peers";
 import { NativeCommandError, type ProcessRunner } from "../src/process";
 import {
+  beginTurn,
   claimDelivery,
+  currentTurn,
   loadManifest,
   settleDelivery,
   writeManifest,
@@ -831,6 +833,8 @@ function handoverFixture(repo: { root: string; commonDir: string }) {
     }),
     loadManifest,
     currentSession: async () => sessionId,
+    beginTurn,
+    currentTurn,
     claimDelivery,
     settleDelivery,
     queue: async (_threadId: string, message: string) => {

@@ -451,12 +451,14 @@ Allowed dispositions are `ready_for_review`, `needs_owner`, `blocked`, and
 `failed`. The summary is treated as untrusted data and limited to 4,000 UTF-8
 bytes. The Codex notification separately includes Git state read by the bridge.
 
-That pair is also what identifies a delivery: the session, the parsed
-disposition and summary, and the branch, head, cleanliness and changed files the
-bridge read itself. The prose around the block is not part of it, because other
-Stop hooks rewrite that prose and a reworded ending is not a second handover. A
-handover whose disposition, summary or commit has moved on is a new delivery and
-still reaches the owner.
+The owner gets at most one handover per worker turn. A delivery is identified by
+the session, its turn, and the outcome (handover, protocol failure, or runtime
+failure), not by the summary, prose or Git state. When another Stop hook blocks
+and Claude continues the same turn (`stop_hook_active`), a reworded handover or a
+new commit is not delivered again. Every other stop starts a new turn and
+delivers again, whether the turn came from `continue`, a Codex reply, or a
+prompt typed into the session. So does a stop after `agentplus review`, even one
+inside the same turn.
 
 ## Development
 

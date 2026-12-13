@@ -12,7 +12,9 @@ import { nativeProcessRunner, type ProcessRunner } from "./process";
 import { type RepositoryState, readRepositoryStateIfRepo } from "./repository";
 import { redactText, truncateText } from "./safety";
 import {
+  beginTurn,
   claimDelivery,
+  currentTurn,
   deliveryIdentity,
   loadManifest,
   settleDelivery,
@@ -41,6 +43,11 @@ export interface HookDependencies {
   currentSession(
     cwd: string,
     manifest: BridgeManifest,
+  ): Promise<string | undefined>;
+  beginTurn(commonDir: string, sessionId: string): Promise<string>;
+  currentTurn(
+    commonDir: string,
+    sessionId: string,
   ): Promise<string | undefined>;
   claimDelivery(
     commonDir: string,
@@ -206,9 +213,13 @@ export async function handleHook(
   if (currentSession && currentSession !== input.session_id) {
     return { kind: "allow" };
   }
+  const turnId =
+    (input.stop_hook_active
+      ? await deps.currentTurn(git.commonDir, input.session_id)
+      : undefined) ?? (await deps.beginTurn(git.commonDir, input.session_id));
   if (input.hook_event_name === "StopFailure") {
     const runtimeFailure = input.error ?? "Runtime failure without detail.";
-    const id = deliveryIdentity(manifest, "runtime_failure");
+    const id = deliveryIdentity(input.session_id, turnId, "runtime_failure");
     return deliver(
       input,
       manifest,
@@ -225,7 +236,7 @@ export async function handleHook(
     if (!input.stop_hook_active) {
       return { kind: "block", reason: handoverBlockReason(error) };
     }
-    const id = deliveryIdentity(manifest, "protocol_failure");
+    const id = deliveryIdentity(input.session_id, turnId, "protocol_failure");
     return deliver(
       input,
       manifest,
@@ -235,7 +246,7 @@ export async function handleHook(
       deps,
     );
   }
-  const id = deliveryIdentity(manifest, "handover");
+  const id = deliveryIdentity(input.session_id, turnId, "handover");
   return deliver(
     input,
     manifest,
@@ -264,6 +275,8 @@ export async function runHook(
       );
       return matches.length === 1 ? matches[0]?.claudeSessionId : undefined;
     },
+    beginTurn,
+    currentTurn,
     claimDelivery,
     settleDelivery,
     queue: async (threadId, message) => {

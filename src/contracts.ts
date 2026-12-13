@@ -41,6 +41,13 @@ export interface DeliveryRecord {
   updatedAt: string;
 }
 
+/** The worker turn a session's deliveries are counted against. */
+export interface TurnRecord {
+  schemaVersion: 1;
+  sessionId: string;
+  turnId: string;
+}
+
 /**
  * A collaboration between one Claude session and one Codex thread. Either side
  * may be absent while the pairing is still one-sided.
@@ -256,6 +263,26 @@ export function parseDeliveryRecord(value: unknown): DeliveryRecord {
     sessionId: parseSessionId(record.sessionId),
     status: record.status as DeliveryStatus,
     updatedAt: boundedString(record.updatedAt, "updated time"),
+  };
+}
+
+export function parseTurnRecord(value: unknown): TurnRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("turn record must be an object");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    Object.keys(record).sort().join(",") !== "schemaVersion,sessionId,turnId"
+  ) {
+    throw new Error("turn record has an invalid shape");
+  }
+  if (record.schemaVersion !== 1) {
+    throw new Error("turn record schema version is unsupported");
+  }
+  return {
+    schemaVersion: 1,
+    sessionId: parseSessionId(record.sessionId),
+    turnId: boundedString(record.turnId, "turn id"),
   };
 }
 

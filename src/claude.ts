@@ -18,6 +18,7 @@ import {
   readSettings,
 } from "./settings";
 import {
+  beginTurn,
   forgetState,
   handedOverSessions,
   hasDeliveryInTurn,
@@ -685,8 +686,10 @@ export async function requestReview(input: {
     gitCommonDir: input.repository.commonDir,
     createdAt:
       existing?.createdAt ?? (input.now ?? (() => new Date().toISOString()))(),
+    ...(existing?.resumedAt ? { resumedAt: existing.resumedAt } : {}),
   });
   await saveManifest(manifest);
+  await beginTurn(manifest.gitCommonDir, id);
   if (!input.newCodexTask) await codex.queue(ownerThreadId, message);
   return { manifest, ...(created ? { response: created.response } : {}) };
 }
