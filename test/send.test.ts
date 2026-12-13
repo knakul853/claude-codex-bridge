@@ -632,13 +632,13 @@ describe("watchForReply", () => {
 });
 
 describe("resolveDelivery", () => {
-  test("queues by default", () => {
-    expect(resolveDelivery({ steer: false, queue: false })).toBe("queue");
+  test("steers by default", () => {
+    expect(resolveDelivery({ steer: false, queue: false })).toBe("steer");
   });
 
   test("takes the default from the environment", () => {
-    expect(resolveDelivery({ steer: false, queue: false, env: "steer" })).toBe(
-      "steer",
+    expect(resolveDelivery({ steer: false, queue: false, env: "queue" })).toBe(
+      "queue",
     );
   });
 

@@ -94,7 +94,7 @@ export function resolveDelivery(input: {
   if (input.steer) return "steer";
   if (input.queue) return "queue";
   const configured = input.env?.trim();
-  if (!configured) return "queue";
+  if (!configured) return "steer";
   if ((DELIVERIES as readonly string[]).includes(configured)) {
     return configured as Delivery;
   }

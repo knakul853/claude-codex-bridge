@@ -255,10 +255,10 @@ the thread, and must not be used to detect that something arrived.
 return, then waits for the thread to register and prints its id. Pass `--no-send` to
 stop before the keystroke and approve the message yourself.
 
-`send --thread` queues by default: the message waits until the thread's current turn
-ends. Pass `--steer` to deliver it into the running turn instead, or set
-`AGENTPLUS_DELIVERY=steer` to make that the default (`--queue` overrides it
-for one call). Steering opens the thread in the desktop app with the message
+`send --thread` and `send --to codex:ID` steer by default: the message goes into the
+running turn instead of waiting behind it. Pass `--queue` to wait until the current
+turn ends, or set `AGENTPLUS_DELIVERY=queue` to make that the default (`--steer`
+overrides it for one call). Steering opens the thread in the desktop app with the message
 prefilled and submits it with the focus-checked keystroke, so the app takes focus
 for a few seconds. The key is chosen from the app's own `[desktop]` settings in
 `~/.codex/config.toml`: with **Follow-up behavior** set to Queue it presses the
